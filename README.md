@@ -593,3 +593,15 @@ speech; on clean YouTube audio it was essentially word-perfect.
 - **Tab recording: green bar doesn't move**: you shared a Window/Screen or turned off "Also share tab
   audio"; stop and pick the tab in the "Chrome Tab" pane.
 - **Mac slows down / heavy swapping**: close other heavy apps; the speaker step peaks at ~5.8 GB.
+
+## Contributing
+
+`dev` is the working branch and `main` is the release branch. Both are protected: nobody can delete
+them or force-push to them, and changes go in only through a reviewed pull request.
+
+1. Fork the repo (or, with write access, branch here) and create a feature branch from `dev`:
+   `git switch -c fix/short-description origin/dev`
+2. Run the tests: `python -m unittest discover -s tests`
+3. Open a pull request into `dev`. CI runs the repo guard (audio and blocked terms) and the tests.
+
+`dev` is merged into `main` by pull request when it is ready for release.
