@@ -355,7 +355,8 @@ def split_transcript(transcript, minutes):
     if len(groups) > 1:
         last = [t for _, t in groups[-1] if t is not None]
         if not last or last[-1] - last[0] < span / 3:
-            groups[-2] += groups.pop()
+            tail = groups.pop()  # pop first: `groups[-2] += groups.pop()` stores to the wrong index
+            groups[-1] += tail
     out = []
     for g in groups:
         ts = [t for _, t in g if t is not None]
