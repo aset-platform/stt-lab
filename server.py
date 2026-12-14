@@ -584,6 +584,25 @@ def observe_scan():
     return observe.scan()
 
 
+@app.post("/api/observe/allow")
+def observe_allow(meeting: str = Body(), text: str = Body(), kind: str = Body(""), speaker: str | None = Body(None),
+                  reason: str = Body("")):
+    """"Not a leak": clear one restricted item. It is re-indexed as shareable, and MCP clients may get it."""
+    name = library.audio_path(meeting).name
+    screened = f"{speaker}: {text}" if kind == "transcript" else text  # what share_filter.screen was given
+    key = share_filter.allow(name, screened, reason)
+    observe.clear_hits(name, text)
+    if index.config()["enabled"]:
+        def refresh():
+            try:
+                index.remove(name)
+            except Exception:
+                pass
+            _sync()
+        indexer.submit(refresh)
+    return {"ok": True, "key": key}
+
+
 @app.get("/api/index/status")
 def index_status():
     return {**index.status(), "last_sync": _sync_state["last"], "syncing": _sync_state["queued"]}

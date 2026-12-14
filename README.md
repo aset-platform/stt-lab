@@ -411,7 +411,7 @@ and abuse must not reach them, so there are three layers:
 3. **Screening by meaning when indexing** (`share_filter.py`, `prompts/share_filter.md`): the local LLM reads
    every transcript line (in batches of 40, with the lines around it) and every point of the notes, and flags
    deal talk said vaguely ("around 1.3 for the year"), remarks about someone's background, insults, sarcasm,
-   gossip and a person's compliance issues. When unsure about deals or background it flags.
+   gossip and a person's compliance issues. When unsure about money, contract terms or background it flags.
 
 A flagged item is **not deleted**: it stays in the index, marked `restricted` with its reason, so search on
 this Mac still finds it. The MCP server's read-only login can only read two views, `shared_passages` and
@@ -419,6 +419,20 @@ this Mac still finds it. The MCP server's read-only login can only read two view
 the tables themselves. Verdicts are cached by text in `llm/guard/<recording>.json`, so re-indexing doesn't
 ask the model again. If the model can't be reached, the meeting is not indexed: nothing unscreened is
 shared. Expect some over-flagging (a plain "she lives in Ireland" can be held back).
+
+"Deal" means money or contract terms: an amount in any currency, prices, rates, budgets, discounts, contract
+value. Choosing a technology or AI model ("use Haiku for routing tests") is not a deal. Verdicts already
+cached keep the older, stricter reading; clear those one by one with **Not a leak**.
+
+**Not a leak.** On the Observability page every restricted item and every scan hit has a *Not a leak* button
+(it asks first). The item goes into `llm/guard-allowed.json`, is never restricted again (patterns and model
+included), and its meeting is re-indexed in the background, so MCP clients may get it from then on.
+
+**AI assistants read meetings only through MCP.** `AGENTS.md` (Codex) and `CLAUDE.md` (Claude Code) say so,
+and for Claude Code a hook enforces it: `.claude/settings.json` runs `scripts/meeting_data_guard.py` before
+every Read, Grep, Glob, Edit, Write and Bash call, and refuses any that touch the meeting data folders,
+`library.json` or the index database (`psql`). The demo samples and `llm/ledger.md` stay readable. Codex has
+no hook, so for Codex the rule is the instruction in `AGENTS.md`.
 
 | Setting | Default | What |
 |---|---|---|
