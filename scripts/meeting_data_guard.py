@@ -20,8 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # folders only as paths ("llm/", "./llm"), so a commit message saying "recordings" is not a hit
 PROTECTED = r"(?:recordings|out|llm|registry)/|(?<=\./)(?:recordings|out|llm|registry)\b|library\.json|logs/observe-scan\.json"
 ALLOWED = re.compile(r"(?:recordings|out/ui)/sample-[^\s'\"]*|llm/ledger\.md")
-# a protected path, relative ("llm/x", "./llm") or under this repo's absolute path
-PATH = re.compile(rf"(?:(?<![\w.-])(?:\./)?|{re.escape(str(ROOT))}/)({PROTECTED})[^\s'\";|&)]*")
+# a protected path, relative ("llm/x", "./llm") or under this repo's absolute path. Not after another "/":
+# "/api/llm/status" is an app URL and "other-repo/llm/x" is not this repo's data.
+PATH = re.compile(rf"(?:(?<![\w./-])(?:\./)?|{re.escape(str(ROOT))}/)({PROTECTED})[^\s'\";|&)]*")
 DB = re.compile(r"\bpsql\b|\bpg_dump\b")
 
 REASON = ("stt-lab rule: meeting data (audio, transcripts, summaries, labels, registry, index) is read only "
