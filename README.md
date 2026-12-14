@@ -449,7 +449,8 @@ value. Choosing a technology or AI model ("use Haiku for routing tests") is not 
 cached keep the older, stricter reading; clear those one by one with **Not a leak**.
 
 **Not a leak.** On the Observability page every restricted item and every scan hit has a *Not a leak* button
-(it asks first). The item goes into `llm/guard-allowed.json`, is never restricted again (patterns and model
+(it asks first). To clear many at once, tick them (or *Select all* for a meeting, all held-back items, or a
+hits list) and use *Not a leak* in the bar at the top: one confirmation, and each meeting is re-indexed once. The item goes into `llm/guard-allowed.json`, is never restricted again (patterns and model
 included), and its meeting is re-indexed in the background, so MCP clients may get it from then on.
 
 **AI assistants read meetings only through MCP.** `AGENTS.md` (Codex) and `CLAUDE.md` (Claude Code) say so,
