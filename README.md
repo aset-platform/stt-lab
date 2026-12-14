@@ -139,6 +139,19 @@ Every recording is in one folder: **Inbox** (new recordings land here), **To sum
 - **Open** jumps to the Transcribe tab with that recording loaded.
 - Click a row to see its details and, once summarised, its summary, decisions, action items and open questions.
 - Rename/move/delete are refused while that recording is being transcribed.
+- Every delete asks for confirmation first.
+
+### Freeing disk space (Settings → Storage)
+
+Shows how much disk the meetings use: audio, transcripts, summaries and the other LLM files, plus free disk
+space. Below it, every meeting that is **transcribed and whose audio is at least a month old** (or 2, 3, 6
+months), across all workspaces. Tick the ones to clear (*Select all* then untick the ones to keep), or mark
+some **Keep** so they are never selected, then *Remove audio*, which asks for confirmation.
+
+Only the audio file goes: the transcript, summary, labels and search index stay, and the meeting stays in
+every list, marked "audio removed" (it can no longer be played or transcribed again). `library.json` notes
+when it was removed and when the meeting was recorded. Nothing is ever removed automatically, and audio
+newer than 30 days, without a transcript, or marked Keep is refused by the server too.
 
 ## Summaries and action items
 

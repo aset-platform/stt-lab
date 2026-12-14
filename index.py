@@ -243,14 +243,14 @@ def _started(name):
     m = re.search(r"(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})-(\d{2})", name)
     if m:
         return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}:{m.group(3)}:{m.group(4)}")
-    return datetime.fromtimestamp(library.audio_path(name).stat().st_mtime).replace(microsecond=0)
+    return library.recorded_at(name).replace(microsecond=0)
 
 
 def _held(name):
     m = re.search(r"\d{4}-\d{2}-\d{2}", name)
     if m:
         return m.group(0)
-    return datetime.fromtimestamp(library.audio_path(name).stat().st_mtime).date().isoformat()
+    return library.recorded_at(name).date().isoformat()
 
 
 def _chunking(cfg):

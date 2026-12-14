@@ -6,6 +6,10 @@ never break). The llm/ folders are real, because they are the contract with the 
   llm/inbox/      transcript + metadata as markdown, written when a recording moves to "To summarise"
   llm/summaries/  the LLM's summary and action items (<recording>.md and .json)
   llm/processed/  transcripts that have been summarised
+
+Audio can be removed on its own to free disk space (Settings → Storage) once a meeting is transcribed and a
+month old. The meeting stays: library.json keeps an "audio_removed" note (when, how big, when it was
+recorded), so the transcript, summary, labels and index carry on; only playback and re-transcribing go.
 """
 import json
 import re
@@ -50,11 +54,51 @@ def _save(index):
     tmp.replace(INDEX)  # atomic: a crash never leaves a half-written index
 
 
-def audio_path(name):
+def audio_path(name, index=None):
+    """The recording's path under recordings/: a plain file name of a meeting whose audio is there, or was
+    removed to free space (the path then doesn't exist; see has_audio)."""
     p = (RECORDINGS / name).resolve()
-    if p.parent != RECORDINGS.resolve() or not p.is_file():
+    if p.parent != RECORDINGS.resolve() or not (p.is_file() or _removed(name, index)):
         raise LibraryError(f"recording not found: {name}")
     return p
+
+
+def _removed(name, index=None):
+    """The note left when a meeting's audio was removed ({"at", "bytes", "recorded"}), or None."""
+    return (index if index is not None else _load()).get(name, {}).get("audio_removed")
+
+
+def name_taken(name):
+    """True if a recording by this name exists, or did until its audio was removed."""
+    return (RECORDINGS / name).exists() or bool(_removed(name))
+
+
+def has_audio(name):
+    return (RECORDINGS / name).is_file()
+
+
+def recorded_at(name, index=None):
+    """When the meeting was recorded (the audio file's time), also after its audio was removed."""
+    p = audio_path(name, index)
+    if p.is_file():
+        return datetime.fromtimestamp(p.stat().st_mtime)
+    return datetime.fromtimestamp(_removed(name, index)["recorded"])
+
+
+def _meetings(index):
+    """(name, recorded timestamp, audio bytes, has audio) of every meeting, newest first: the audio files,
+    plus meetings whose audio was removed."""
+    out = []
+    for p in RECORDINGS.iterdir():
+        if p.suffix.lower() in AUDIO_EXT and p.is_file():
+            st = p.stat()
+            out.append((p.name, st.st_mtime, st.st_size, True))
+    have = {m[0] for m in out}
+    for name, entry in index.items():
+        r = entry.get("audio_removed")
+        if r and name not in have:
+            out.append((name, r["recorded"], 0, False))
+    return sorted(out, key=lambda m: m[1], reverse=True)
 
 
 def transcript_files(name):
@@ -274,19 +318,19 @@ def items(ws=None):
     with _lock:
         index = _load()
         out = []
-        for p in sorted(RECORDINGS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            if p.suffix.lower() not in AUDIO_EXT:
+        for name, mtime, size, audio in _meetings(index):
+            if ws is not None and workspace_of(name, index) != ws:
                 continue
-            if ws is not None and workspace_of(p.name, index) != ws:
-                continue
+            p = RECORDINGS / name
             t = best_transcript(p.name, named=False)
             stats = (t or {}).get("stats", {})
             out.append({
                 "name": p.name,
                 "folder": folder_of(p.name, index),
                 "workspace": workspace_of(p.name, index),
-                "size": p.stat().st_size,
-                "modified": datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="minutes"),
+                "size": size,
+                "audio": audio,  # False once the audio was removed to free space (transcript etc. stay)
+                "modified": datetime.fromtimestamp(mtime).isoformat(timespec="minutes"),
                 "duration": stats.get("duration"),
                 "speakers": stats.get("speakers"),
                 "transcripts": sorted(f.name[len(p.name) + 1:-5] for f in TRANSCRIPTS.glob(f"{glob_escape(p.name)}.*.json")),
@@ -319,7 +363,7 @@ def export_handoff(name):
     s = t["stats"]
     meta = {
         "recording": name,
-        "recorded": datetime.fromtimestamp(audio_path(name).stat().st_mtime).isoformat(timespec="minutes"),
+        "recorded": recorded_at(name).isoformat(timespec="minutes"),
         "duration": _fmt(s["duration"]),
         "speakers": s.get("speakers"),
         "spoken_languages": ", ".join(s.get("languages", [])),
@@ -371,9 +415,11 @@ def rename(old, new_stem):
         new = f"{stem}{src.suffix}"
         if new == old:
             return old
-        if (RECORDINGS / new).exists():
+        index = _load()
+        if (RECORDINGS / new).exists() or new in index:
             raise LibraryError(f"{new} already exists")
-        src.rename(RECORDINGS / new)
+        if src.is_file():  # audio removed: only the transcripts and LLM files move
+            src.rename(RECORDINGS / new)
         for f in transcript_files(old):
             dest = TRANSCRIPTS / (new + f.name[len(old):])
             if f.suffix == ".json":  # the transcript records which recording it belongs to
@@ -390,7 +436,6 @@ def rename(old, new_stem):
                 f.unlink()
             else:
                 f.rename(dest)
-        index = _load()
         if old in index:
             index[new] = index.pop(old)
             _save(index)
@@ -437,9 +482,8 @@ def search(q, limit_hits=3, ws=None):
         return {}
     match = lambda text: all(w in text.lower() for w in words)
     out, index = {}, _load()
-    for p in RECORDINGS.iterdir():
-        if p.suffix.lower() not in AUDIO_EXT:
-            continue
+    for name, *_ in _meetings(index):
+        p = RECORDINGS / name
         if ws is not None and workspace_of(p.name, index) != ws:
             continue
         hits = [{"where": "name", "text": p.name}] if match(p.name.replace("_", " ")) or match(p.name) else []
@@ -473,3 +517,94 @@ def summary(name):
     if not md.is_file():
         raise LibraryError("no summary yet")
     return {"markdown": md.read_text(), "data": json.loads(js.read_text()) if js.is_file() else None}
+
+
+# ---------- storage (Settings → Storage) ----------
+CLEANUP_MIN_DAYS = 30  # audio younger than this is never offered for removal
+
+
+def _dir_bytes(d, pattern="*"):
+    files = [f for f in d.glob(pattern) if f.is_file()] if d.is_dir() else []
+    return sum(f.stat().st_size for f in files), len(files)
+
+
+def storage():
+    """Disk used by meetings, by kind: audio, transcripts, summaries, and the other LLM files."""
+    def kind(label, *parts):
+        b = n = 0
+        for d, pat in parts:
+            b2, n2 = _dir_bytes(d, pat)
+            b, n = b + b2, n + n2
+        return {"label": label, "bytes": b, "files": n}
+    audio = [f.stat().st_size for f in RECORDINGS.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXT]
+    kinds = {
+        "audio": {"label": "Meeting audio", "bytes": sum(audio), "files": len(audio)},
+        "transcripts": kind("Transcripts", (TRANSCRIPTS, "*")),
+        "summaries": kind("Summaries", (LLM_SUMMARIES, "*")),
+        "other": kind("Other meeting files (summariser hand-off, labels, speaker names, model comparisons)",
+                      (LLM_INBOX, "*"), (LLM_PROCESSED, "*"), (LLM_LABELS, "*"), (LLM_SPEAKERS, "*"),
+                      (LLM_COMPARE, "*")),
+    }
+    with _lock:
+        removed = [r for e in _load().values() if (r := e.get("audio_removed"))]
+    return {"kinds": kinds, "total": sum(k["bytes"] for k in kinds.values()),
+            "freed": {"meetings": len(removed), "bytes": sum(r.get("bytes", 0) for r in removed)}}
+
+
+def _transcribed(name):
+    return any((TRANSCRIPTS / f"{name}.{v}.json").is_file() for v in HANDOFF_VARIANTS)
+
+
+def cleanup_candidates(days=CLEANUP_MIN_DAYS):
+    """Meetings whose audio may go: transcribed, recorded `days` or more ago, audio still there. Never
+    removes anything; Settings → Storage lists these for you to choose from."""
+    days = max(int(days), CLEANUP_MIN_DAYS)
+    cutoff = datetime.now().timestamp() - days * 86400
+    with _lock:
+        index = _load()
+        out = []
+        for name, mtime, size, audio in _meetings(index):
+            if not audio or mtime > cutoff or not _transcribed(name) or name.startswith("sample-"):
+                continue  # sample-* are the demo files tracked in git
+            entry = index.get(name, {})
+            out.append({"name": name, "bytes": size, "title": _title(name),
+                        "recorded": datetime.fromtimestamp(mtime).isoformat(timespec="minutes"),
+                        "age_days": int((datetime.now().timestamp() - mtime) // 86400),
+                        "folder": entry.get("folder", "inbox"), "workspace": workspace_of(name, index),
+                        "summary": (LLM_SUMMARIES / f"{name}.md").is_file(),
+                        "keep": bool(entry.get("keep_audio"))})
+        return out
+
+
+def set_keep_audio(names, keep):
+    """Mark audio to keep for longer: it stays listed, but Select all skips it and removal refuses it."""
+    with _lock:
+        index = _load()
+        for name in names:
+            audio_path(name, index)
+            if keep:
+                index.setdefault(name, {})["keep_audio"] = True
+            else:
+                index.get(name, {}).pop("keep_audio", None)
+        _save(index)
+
+
+def remove_audio(names, days=CLEANUP_MIN_DAYS):
+    """Delete the audio of meetings you picked, keeping everything else. Each one must still qualify
+    (cleanup_candidates) and not be marked to keep; otherwise nothing is removed. Returns bytes freed."""
+    with _lock:
+        ok = {c["name"]: c for c in cleanup_candidates(days)}
+        bad = [n for n in names if n not in ok or ok[n]["keep"]]
+        if bad:
+            raise LibraryError("not removable (no transcript, too recent, marked to keep, or already removed): "
+                               + ", ".join(bad))
+        index, freed = _load(), 0
+        for name in names:
+            p = RECORDINGS / name
+            st = p.stat()
+            index.setdefault(name, {})["audio_removed"] = {
+                "at": datetime.now().isoformat(timespec="seconds"), "bytes": st.st_size, "recorded": st.st_mtime}
+            _save(index)  # note first: a crash after this leaves the meeting listed, never orphaned
+            p.unlink()
+            freed += st.st_size
+        return freed
