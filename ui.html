@@ -227,6 +227,11 @@ table.reg input { font-size: 12px; padding: 3px 6px; width: 100%; }
 .obs .itm { font-size: 12px; padding: 4px 0; border-top: 1px dashed var(--border); }
 .obs .itm:first-of-type { border-top: none; }
 .obs .itm q { quotes: none; }
+.obs input.obsPick, .obs input.obsPickAll { width: auto; padding: 0; margin: 0 6px 0 0; vertical-align: middle; }
+.obsBulk { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
+.obsBulk[hidden] { display: none; }
+.obsGroup { font-size: 12px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; margin: 4px 0; cursor: pointer; }
 .check { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--border); align-items: baseline; }
 .check:first-of-type { border-top: none; }
 .check .mark { width: 18px; font-weight: 700; }
@@ -1774,10 +1779,21 @@ const when = (x) => oesc((x || "").slice(0, 16).replace("T", " "));
 const mmss = (t) => t == null ? "" : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const app = (ua) => ua ? oesc(ua.split(" ")[0].split("/")[0]) : '<span class="meta">unknown app</span>';
 const reasonTag = (r, n) => `<span class="tag warn">${oesc(REASON[r] || r)}${n != null ? ` ${n}` : ""}</span>`;
-let obsItems = [];  // items with a "Not a leak" button, by index
-const allowBtn = (i) => i.meeting ? ` <button class="obsAllow" data-i="${obsItems.push(i) - 1}" title="Share this item with MCP clients from now on">Not a leak</button>` : "";
-const itemLine = (i) => `<div class="itm">${reasonTag(i.reason)} <span class="meta">${oesc(i.kind)}${i.at != null ? ` @ ${mmss(i.at)}` : ""}
-  ${i.speaker ? ` · ${oesc(i.speaker)}` : ""}${i.title && i.showTitle ? ` · ${oesc(i.title)}` : ""}</span>${allowBtn(i)}<br><q>${oesc(i.text)}</q></div>`;
+// "Not a leak": one item (its button) or many (tick them, then the bar at the top). The same item can be
+// listed twice (held back and a scan hit): it has one key, so ticking it ticks both.
+let obsItems = {}, obsPicked = new Set(), obsGroups = {};
+const obsKey = (i) => [i.meeting, i.kind, i.speaker || "", i.text].join("\u001f");
+const allowBtn = (i, group) => {
+  if (!i.meeting) return "";
+  const k = obsKey(i);
+  obsItems[k] = i;
+  for (const g of [].concat(group || [])) (obsGroups[g] ||= new Set()).add(k);
+  return ` <button class="obsAllow" data-k="${oesc(k)}" title="Share this item with MCP clients from now on">Not a leak</button>`;
+};
+const pickBox = (i) => i.meeting ? `<input type="checkbox" class="obsPick" data-k="${oesc(obsKey(i))}" ${obsPicked.has(obsKey(i)) ? "checked" : ""}>` : "";
+const groupBox = (g, label) => `<label class="obsGroup"><input type="checkbox" class="obsPickAll" data-g="${oesc(g)}"> ${label}</label>`;
+const itemLine = (i, group) => `<div class="itm">${pickBox(i)}${reasonTag(i.reason)} <span class="meta">${oesc(i.kind)}${i.at != null ? ` @ ${mmss(i.at)}` : ""}
+  ${i.speaker ? ` · ${oesc(i.speaker)}` : ""}${i.title && i.showTitle ? ` · ${oesc(i.title)}` : ""}</span>${allowBtn(i, group)}<br><q>${oesc(i.text)}</q></div>`;
 const LEVEL = { leak: ["warn", "shared, now restricted"], unprotected: ["warn", "before guardrails"],
                 unverified: ["", "not verifiable"] };
 
@@ -1785,7 +1801,7 @@ async function loadObserve() {
   const box = $("obsBody");
   let r;
   try { r = await api("/api/observe"); } catch (e) { box.innerHTML = `<p class="warn">${oesc(e.message)}</p>`; return; }
-  obsItems = [];
+  obsItems = {}; obsGroups = {};
   $("obsAt").textContent = "Checked " + new Date().toLocaleTimeString();
   const s = r.summary, scan = r.scan;
   const problems = s.leaks + s.unprotected + s.checks_failed + s.scan_hits;
@@ -1822,32 +1838,32 @@ async function loadObserve() {
       <td><code>${oesc(a.tool)}</code><div class="meta">${oesc(Object.entries(a.args || {}).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" "))}</div></td>
       <td><span class="tag ${LEVEL[a.level][0]}">${LEVEL[a.level][1]}</span> ${oesc(a.why)}
         ${(a.meetings || []).map((m) => `<div class="meta">${oesc(m.title)}: ${m.restricted} restricted item(s)</div>`).join("")}
-        ${a.items ? `<details><summary>${a.items.length} item(s)</summary>${a.items.map((i) => itemLine({ ...i, showTitle: true })).join("")}</details>` : ""}</td></tr>`).join("") + "</table>"
+        ${a.items ? `<details><summary>${a.items.length} item(s)</summary>${a.items.map((i) => itemLine({ ...i, showTitle: true }, null)).join("")}</details>` : ""}</td></tr>`).join("") + "</table>"
     : '<p class="meta">None. No MCP call has shared anything that is restricted.</p>';
 
   const checksHtml = r.checks.map((c) => `<div class="check"><span class="mark ${c.ok ? "ok" : "bad"}">${c.ok ? "✓" : "✗"}</span>
     <div><b>${oesc(c.check)}</b><div class="meta">${oesc(c.detail)}</div></div></div>`).join("");
 
   const outside = (scan?.hits || []).filter((h) => !h.dev), dev = (scan?.hits || []).filter((h) => h.dev);
-  const hitRows = (hs) => `<table class="reg"><tr><th>App</th><th>Session log</th><th>Meeting</th><th>Text</th></tr>` +
-    hs.map((h) => `<tr><td>${oesc(h.client)}</td><td><code style="word-break:break-all">${oesc(h.file)}</code><div class="meta">${when(h.modified)}</div></td>
-      <td>${oesc(h.title)}<div class="meta">${oesc(h.held)}</div></td><td>${reasonTag(h.reason)} <q>${oesc(h.text)}</q>${allowBtn(h)}</td></tr>`).join("") + "</table>";
+  const hitRows = (hs, g) => `${groupBox(g, `Select all ${hs.length}`)}<table class="reg"><tr><th></th><th>App</th><th>Session log</th><th>Meeting</th><th>Text</th></tr>` +
+    hs.map((h) => `<tr><td>${pickBox(h)}</td><td>${oesc(h.client)}</td><td><code style="word-break:break-all">${oesc(h.file)}</code><div class="meta">${when(h.modified)}</div></td>
+      <td>${oesc(h.title)}<div class="meta">${oesc(h.held)}</div></td><td>${reasonTag(h.reason)} <q>${oesc(h.text)}</q>${allowBtn(h, g)}</td></tr>`).join("") + "</table>";
   const scanHtml = `<p class="hint" style="margin-top:0">Looks for every restricted text (${scan ? scan.texts : "…"} of at least 30 characters)
     in the session logs Codex and Claude Code keep on this Mac (${oesc((scan?.roots || ["~/.codex/sessions", "~/.claude/projects"]).join(", "))}).
     A hit means the text was in a conversation with that app, so its model provider has seen it too.</p>
     <div class="row"><button id="obsScan">Scan now</button><span class="meta">${scan ? `Last scan ${when(scan.at)}: ${scan.files} file(s),
       ${(scan.bytes / 1e6).toFixed(1)} MB in ${scan.seconds} s` : "Not scanned yet."}</span></div>
-    ${scan ? (outside.length ? `<p class="warn"><b>${outside.length} hit(s)</b> outside development sessions:</p>${hitRows(outside)}`
+    ${scan ? (outside.length ? `<p class="warn"><b>${outside.length} hit(s)</b> outside development sessions:</p>${hitRows(outside, "hits-outside")}`
       : '<p style="color:var(--ok)">No restricted text in Codex or other Claude Code sessions.</p>') : ""}
     ${dev.length ? `<details><summary>${dev.length} hit(s) in Claude Code sessions of this repo (building and testing stt-lab)</summary>
       <p class="hint">These are development conversations about stt-lab itself, where screening results were looked at while testing.
-      They are not MCP calls, but the text did go to the model provider of that session.</p>${hitRows(dev)}</details>` : ""}`;
+      They are not MCP calls, but the text did go to the model provider of that session.</p>${hitRows(dev, "hits-dev")}</details>` : ""}`;
 
   const heldHtml = r.index_error ? `<p class="warn">${oesc(r.index_error)}</p>` : r.restricted.length
-    ? `<table class="reg"><tr><th>Meeting</th><th>Held back</th><th></th></tr>` + r.restricted.map((m) => `<tr>
+    ? `${groupBox("held", `Select all ${r.restricted.reduce((n, m) => n + m.items.length, 0)} held-back items`)}<table class="reg"><tr><th>Meeting</th><th>Held back</th><th></th></tr>` + r.restricted.map((m, mi) => `<tr>
       <td>${oesc(m.title)}<div class="meta">${oesc(m.held)} · ${oesc(m.workspace)}</div></td>
       <td><div class="reasons">${Object.entries(m.reasons).sort((a, b) => b[1] - a[1]).map(([k, n]) => reasonTag(k, n)).join("")}</div></td>
-      <td><details><summary>${m.items.length} item(s)</summary>${m.items.map(itemLine).join("")}</details></td></tr>`).join("") + "</table>"
+      <td><details><summary>${m.items.length} item(s)</summary>${groupBox(`held-${mi}`, `Select all ${m.items.length} in this meeting`)}${m.items.map((i) => itemLine(i, ["held", `held-${mi}`])).join("")}</details></td></tr>`).join("") + "</table>"
     : '<p class="meta">Nothing is restricted.</p>';
 
   const callsHtml = r.calls.length ? `<table class="reg"><tr><th>When</th><th>App</th><th>Tool</th><th>Shared</th><th>Items</th><th>Removed</th><th></th></tr>` +
@@ -1858,7 +1874,10 @@ async function loadObserve() {
       <td>${c.flag ? `<span class="tag ${LEVEL[c.flag][0]}">${LEVEL[c.flag][1]}</span>` : '<span class="tag ok">ok</span>'}</td></tr>`).join("") + "</table>"
     : '<p class="meta">No MCP calls yet.</p>';
 
-  box.innerHTML = `${verdict}${tiles}
+  box.innerHTML = `<div class="obsBulk" id="obsBulk" hidden><b id="obsBulkN"></b>
+      <button id="obsBulkAllow" class="primary">Not a leak</button><button id="obsBulkClear">Clear selection</button>
+      <span class="meta">Selected items stop being restricted; MCP clients may get them.</span></div>
+    ${verdict}${tiles}
     <div class="panel"><h2>Alerts</h2><p class="hint" style="margin-top:0">Every MCP call is checked against what is restricted
       now, so an item restricted later (new screening, a fixed rule) still shows which calls had already shared it.
       Calls logged before ${s.fingerprinted_since ? when(s.fingerprinted_since) : "fingerprints were added"} can only be checked by meeting.</p>${alertsHtml}</div>
@@ -1869,16 +1888,16 @@ async function loadObserve() {
       (a transcript line reads “[removed]”).</p>${heldHtml}</div>
     <div class="panel"><h2>Recent MCP calls</h2><p class="hint" style="margin-top:0">Items = points and transcript lines sent
       (fingerprinted, never the text). The full log is in Settings › MCP access.</p>${callsHtml}</div>`;
-  box.querySelectorAll(".obsAllow").forEach((b) => b.onclick = async (e) => {
-    e.preventDefault();
-    const i = obsItems[b.dataset.i];
-    if (!confirm(`Mark this as not a leak?\n\n“${i.text}”\n\nIt stops being restricted: MCP clients (Claude, Codex) may get it ` +
-                 "from now on, and it no longer counts as a hit. The meeting is re-indexed in the background.")) return;
-    b.disabled = true;
-    try { await api("/api/observe/allow", { meeting: i.meeting, text: i.text, kind: i.kind, speaker: i.speaker, reason: i.reason }); }
-    catch (err) { alert(err.message); }
-    setTimeout(loadObserve, 1500);
+  obsPicked = new Set([...obsPicked].filter((k) => obsItems[k]));  // drop what is no longer listed
+  box.querySelectorAll(".obsAllow").forEach((b) => b.onclick = (e) => { e.preventDefault(); allowItems([b.dataset.k]); });
+  box.querySelectorAll(".obsPick").forEach((c) => c.onchange = () => { c.checked ? obsPicked.add(c.dataset.k) : obsPicked.delete(c.dataset.k); syncPicks(); });
+  box.querySelectorAll(".obsPickAll").forEach((c) => c.onchange = () => {
+    for (const k of obsGroups[c.dataset.g] || []) c.checked ? obsPicked.add(k) : obsPicked.delete(k);
+    syncPicks();
   });
+  $("obsBulkAllow").onclick = () => allowItems([...obsPicked]);
+  $("obsBulkClear").onclick = () => { obsPicked.clear(); syncPicks(); };
+  syncPicks();
   $("obsScan").onclick = async () => {
     $("obsScan").disabled = true; $("obsScan").textContent = "Scanning…";
     try { await api("/api/observe/scan", {}); } catch (e) { alert(e.message); }
@@ -1886,6 +1905,38 @@ async function loadObserve() {
   };
 }
 $("obsRefresh").onclick = loadObserve;
+
+function syncPicks() {  // every checkbox, group box and the bar agree with obsPicked
+  document.querySelectorAll("#obsBody .obsPick").forEach((c) => (c.checked = obsPicked.has(c.dataset.k)));
+  document.querySelectorAll("#obsBody .obsPickAll").forEach((c) => {
+    const ks = [...(obsGroups[c.dataset.g] || [])], n = ks.filter((k) => obsPicked.has(k)).length;
+    c.checked = ks.length > 0 && n === ks.length; c.indeterminate = n > 0 && n < ks.length;
+  });
+  const bar = $("obsBulk");
+  if (!bar) return;
+  const meetings = new Set([...obsPicked].map((k) => obsItems[k]?.meeting)).size;
+  bar.hidden = !obsPicked.size;
+  $("obsBulkN").textContent = `${obsPicked.size} item${obsPicked.size === 1 ? "" : "s"} selected` +
+    (meetings > 1 ? ` in ${meetings} meetings` : "");
+}
+
+async function allowItems(keys) {
+  const items = keys.map((k) => obsItems[k]).filter(Boolean);
+  if (!items.length) return;
+  const meetings = new Set(items.map((i) => i.meeting)).size;
+  const sample = items.slice(0, 5).map((i) => `• ${i.text.length > 120 ? i.text.slice(0, 120) + "…" : i.text}`).join("\n");
+  const what = items.length === 1 ? "this item" : `these ${items.length} items${meetings > 1 ? ` from ${meetings} meetings` : ""}`;
+  if (!confirm(`Mark ${what} as not a leak?\n\n${sample}${items.length > 5 ? `\n…and ${items.length - 5} more` : ""}\n\n` +
+               "They stop being restricted: MCP clients (Claude, Codex) may get them from now on, and they no longer " +
+               "count as hits. Each meeting is re-indexed once, in the background.")) return;
+  $("obsBulk")?.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    await api("/api/observe/allow-many", { items: items.map((i) => ({ meeting: i.meeting, text: i.text, kind: i.kind,
+                                                                      speaker: i.speaker, reason: i.reason })) });
+    keys.forEach((k) => obsPicked.delete(k));
+  } catch (err) { alert(err.message); }
+  setTimeout(loadObserve, 1500);
+}
 
 async function runIndexSearch() {
   const q = $("idxQ").value.trim();

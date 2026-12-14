@@ -46,6 +46,15 @@ class AllowList(unittest.TestCase):
         share_filter.allow("m.wav", TEXT, "deal")
         self.assertEqual(share_filter.screen("other.wav", [TEXT], log=lambda *_: None), ["deal"])
 
+    def test_bulk_clear_covers_every_item_in_one_write(self):
+        other = "Prasanjit reports to Satya and will own the endpoint setup."
+        keys = share_filter.allow_many([("m.wav", TEXT, "deal"), ("m.wav", other, "personal"), ("n.wav", MONEY, "deal")])
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(share_filter.screen("m.wav", [TEXT, other], log=lambda *_: None), [None, None])
+        self.assertEqual(share_filter.screen("n.wav", [MONEY], log=lambda *_: None), [None])
+        self.assertEqual(set(share_filter.allowed()), {"m.wav", "n.wav"})
+        self.assertEqual(share_filter.allowed("m.wav")[keys[1]]["was"], "personal")
+
     def test_cleared_pattern_hit_is_shareable(self):
         share_filter.allow("m.wav", MONEY, "pattern:money")
         self.assertEqual(share_filter.screen("m.wav", [MONEY], log=lambda *_: None), [None])

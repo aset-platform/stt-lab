@@ -50,15 +50,21 @@ def allowed(name=None):
 
 def allow(name, text, was=""):
     """Clear one screened item of a meeting: it is shared from the next index of that meeting on."""
+    return allow_many([(name, text, was)])[0]
+
+
+def allow_many(entries):
+    """Clear several items at once: [(recording, screened text, reason it had)]. One write. Returns the keys."""
     from datetime import datetime
-    data = allowed()
-    data.setdefault(name, {})[_key(text)] = {"text": text, "was": was,
-                                            "at": datetime.now().isoformat(timespec="seconds")}
+    data, at, keys = allowed(), datetime.now().isoformat(timespec="seconds"), []
+    for name, text, was in entries:
+        data.setdefault(name, {})[_key(text)] = {"text": text, "was": was, "at": at}
+        keys.append(_key(text))
     ALLOWED.parent.mkdir(parents=True, exist_ok=True)
     tmp = ALLOWED.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     tmp.replace(ALLOWED)
-    return _key(text)
+    return keys
 
 
 def _ask(cfg, model, name, texts):

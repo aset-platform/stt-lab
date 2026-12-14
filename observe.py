@@ -138,13 +138,15 @@ def _item(i):
     return {k: i.get(k) for k in ("workspace", "meeting", "title", "held", "kind", "reason", "text", "at", "speaker", "owner")}
 
 
-def clear_hits(meeting, text):
-    """Drop a cleared item's hits from the last scan, so the page agrees with your decision at once."""
+def clear_hits(pairs):
+    """Drop cleared items' hits from the last scan, so the page agrees with your decision at once.
+    `pairs`: [(meeting, text)]."""
     if not SCAN_FILE.is_file():
         return
+    gone = set(pairs)
     with _scan_lock:
         result = json.loads(SCAN_FILE.read_text())
-        result["hits"] = [h for h in result.get("hits", []) if not (h.get("meeting") == meeting and h.get("text") == text)]
+        result["hits"] = [h for h in result.get("hits", []) if (h.get("meeting"), h.get("text")) not in gone]
         SCAN_FILE.write_text(json.dumps(result, ensure_ascii=False, indent=1))
 
 
