@@ -1774,8 +1774,10 @@ const when = (x) => oesc((x || "").slice(0, 16).replace("T", " "));
 const mmss = (t) => t == null ? "" : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const app = (ua) => ua ? oesc(ua.split(" ")[0].split("/")[0]) : '<span class="meta">unknown app</span>';
 const reasonTag = (r, n) => `<span class="tag warn">${oesc(REASON[r] || r)}${n != null ? ` ${n}` : ""}</span>`;
+let obsItems = [];  // items with a "Not a leak" button, by index
+const allowBtn = (i) => i.meeting ? ` <button class="obsAllow" data-i="${obsItems.push(i) - 1}" title="Share this item with MCP clients from now on">Not a leak</button>` : "";
 const itemLine = (i) => `<div class="itm">${reasonTag(i.reason)} <span class="meta">${oesc(i.kind)}${i.at != null ? ` @ ${mmss(i.at)}` : ""}
-  ${i.speaker ? ` · ${oesc(i.speaker)}` : ""}${i.title && i.showTitle ? ` · ${oesc(i.title)}` : ""}</span><br><q>${oesc(i.text)}</q></div>`;
+  ${i.speaker ? ` · ${oesc(i.speaker)}` : ""}${i.title && i.showTitle ? ` · ${oesc(i.title)}` : ""}</span>${allowBtn(i)}<br><q>${oesc(i.text)}</q></div>`;
 const LEVEL = { leak: ["warn", "shared, now restricted"], unprotected: ["warn", "before guardrails"],
                 unverified: ["", "not verifiable"] };
 
@@ -1783,6 +1785,7 @@ async function loadObserve() {
   const box = $("obsBody");
   let r;
   try { r = await api("/api/observe"); } catch (e) { box.innerHTML = `<p class="warn">${oesc(e.message)}</p>`; return; }
+  obsItems = [];
   $("obsAt").textContent = "Checked " + new Date().toLocaleTimeString();
   const s = r.summary, scan = r.scan;
   const problems = s.leaks + s.unprotected + s.checks_failed + s.scan_hits;
@@ -1828,7 +1831,7 @@ async function loadObserve() {
   const outside = (scan?.hits || []).filter((h) => !h.dev), dev = (scan?.hits || []).filter((h) => h.dev);
   const hitRows = (hs) => `<table class="reg"><tr><th>App</th><th>Session log</th><th>Meeting</th><th>Text</th></tr>` +
     hs.map((h) => `<tr><td>${oesc(h.client)}</td><td><code style="word-break:break-all">${oesc(h.file)}</code><div class="meta">${when(h.modified)}</div></td>
-      <td>${oesc(h.title)}<div class="meta">${oesc(h.held)}</div></td><td>${reasonTag(h.reason)} <q>${oesc(h.text)}</q></td></tr>`).join("") + "</table>";
+      <td>${oesc(h.title)}<div class="meta">${oesc(h.held)}</div></td><td>${reasonTag(h.reason)} <q>${oesc(h.text)}</q>${allowBtn(h)}</td></tr>`).join("") + "</table>";
   const scanHtml = `<p class="hint" style="margin-top:0">Looks for every restricted text (${scan ? scan.texts : "…"} of at least 30 characters)
     in the session logs Codex and Claude Code keep on this Mac (${oesc((scan?.roots || ["~/.codex/sessions", "~/.claude/projects"]).join(", "))}).
     A hit means the text was in a conversation with that app, so its model provider has seen it too.</p>
@@ -1866,6 +1869,16 @@ async function loadObserve() {
       (a transcript line reads “[removed]”).</p>${heldHtml}</div>
     <div class="panel"><h2>Recent MCP calls</h2><p class="hint" style="margin-top:0">Items = points and transcript lines sent
       (fingerprinted, never the text). The full log is in Settings › MCP access.</p>${callsHtml}</div>`;
+  box.querySelectorAll(".obsAllow").forEach((b) => b.onclick = async (e) => {
+    e.preventDefault();
+    const i = obsItems[b.dataset.i];
+    if (!confirm(`Mark this as not a leak?\n\n“${i.text}”\n\nIt stops being restricted: MCP clients (Claude, Codex) may get it ` +
+                 "from now on, and it no longer counts as a hit. The meeting is re-indexed in the background.")) return;
+    b.disabled = true;
+    try { await api("/api/observe/allow", { meeting: i.meeting, text: i.text, kind: i.kind, speaker: i.speaker, reason: i.reason }); }
+    catch (err) { alert(err.message); }
+    setTimeout(loadObserve, 1500);
+  });
   $("obsScan").onclick = async () => {
     $("obsScan").disabled = true; $("obsScan").textContent = "Scanning…";
     try { await api("/api/observe/scan", {}); } catch (e) { alert(e.message); }
