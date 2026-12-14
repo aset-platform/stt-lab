@@ -132,6 +132,15 @@ td.acts button { padding: 3px 8px; font-size: 12px; }
 .setting .what { min-width: 0; }
 .setting .what b { font-weight: 500; }
 .setting .what .hint { margin: 2px 0 0; }
+.usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.usage > div { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.usage b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+.usage span { font-size: 12px; color: var(--muted); }
+.ubar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--border); margin-top: 12px; }
+.ubar i { display: block; height: 100%; }
+#cleanupBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+#cleanupWrap table.lib tr { cursor: default; }
+#cleanupWrap td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.models { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
 table.models th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 table.models td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -336,6 +345,7 @@ table.reg input { font-size: 12px; padding: 3px 6px; width: 100%; }
         <div class="f" data-pane="cfgLabels">Labels</div>
         <div class="f" data-pane="cfgIndex">Search index</div>
         <div class="f" data-pane="cfgMcp">MCP access</div>
+        <div class="f" data-pane="cfgStorage">Storage</div>
       </div>
     </div>
   </aside>
@@ -404,6 +414,29 @@ table.reg input { font-size: 12px; padding: 3px 6px; width: 100%; }
         The text itself isn't logged. “Notes” means summaries, decisions and action items; “transcript” means transcript text.
         The app may send what it got to its own model provider. Log file: <code>logs/mcp/mcp-audit.jsonl</code>.</p>
       <div id="mcpAudit" class="meta">Loading…</div>
+    </div>
+  </section>
+
+  <section class="settings" id="cfgStorage" hidden>
+    <div class="panel">
+      <h2>Storage</h2>
+      <p class="hint">Disk used by meetings in every workspace (they share this Mac’s disk).</p>
+      <div id="storageUsage" class="meta">Loading…</div>
+    </div>
+    <div class="panel">
+      <h2>Free up space: old audio</h2>
+      <p class="hint">Meetings that are transcribed and whose audio is at least
+        <select id="cleanupDays"><option value="30">1 month</option><option value="60">2 months</option>
+          <option value="90">3 months</option><option value="180">6 months</option></select> old.
+        Removing the audio keeps the transcript, summary, labels and search index; you can no longer play it or
+        transcribe it again. Nothing is removed automatically: untick what to keep, or mark it “keep” so it is never
+        selected, then remove.</p>
+      <div id="cleanupBar">
+        <button id="cleanupRemove" class="danger" disabled>Remove audio</button>
+        <button id="cleanupKeep" disabled>Keep selected</button>
+        <span id="cleanupSel" class="meta"></span>
+      </div>
+      <div id="cleanupWrap" style="margin-top:8px"><p class="meta">Loading…</p></div>
     </div>
   </section>
 
@@ -484,15 +517,17 @@ function transcriptText() {
 $("copyTranscript").onclick = (e) => lines.length && copyText(transcriptText(), e.currentTarget);
 
 // ---------- recordings list ----------
+const noAudio = {};  // meetings whose audio was removed (Settings → Storage): transcript only
 async function loadList(select) {
   const items = await (await fetch("/api/recordings")).json();
   $("list").innerHTML = items.length ? "" : '<div class="empty">No recordings yet</div>';
   for (const it of items) {
     const el = document.createElement("div");
     el.className = "item" + (it.name === current ? " sel" : "");
-    el.innerHTML = `<div class="name">${esc(it.name)}</div><div class="meta">${it.modified.replace("T", " ")} · ${(it.size / 1e6).toFixed(1)} MB` +
+    el.innerHTML = `<div class="name">${esc(it.name)}</div><div class="meta">${it.modified.replace("T", " ")} · ${it.audio === false ? "audio removed" : (it.size / 1e6).toFixed(1) + " MB"}` +
       (it.transcripts.length ? ` · ✓ ${esc(it.transcripts.join(", "))}` : "") + "</div>";
     el.onclick = () => selectRecording(it.name);
+    noAudio[it.name] = it.audio === false;
     $("list").appendChild(el);
   }
   if (select) await selectRecording(select);
@@ -503,11 +538,13 @@ async function selectRecording(name, { autoplay = false } = {}) {
   current = name;
   document.querySelectorAll("#list .item").forEach((el) => el.classList.toggle("sel", el.querySelector(".name").textContent === name));
   $("title").textContent = name;
-  player.src = "/audio/" + encodeURIComponent(name);
-  $("go").disabled = false;
+  if (noAudio[name]) player.removeAttribute("src"); else player.src = "/audio/" + encodeURIComponent(name);
+  player.load();
+  $("go").disabled = !!noAudio[name];
   setProgress(0); setStatus(""); $("stats").innerHTML = "";
-  if (autoplay) player.play().catch(() => {});
+  if (autoplay && !noAudio[name]) player.play().catch(() => {});
   await loadSaved();
+  if (noAudio[name]) setStatus("Audio removed to free space (Settings → Storage); the transcript is kept.");
 }
 
 async function loadSaved() {
@@ -600,7 +637,7 @@ function transcribe({ auto = false } = {}) {
   };
   es.onerror = () => { setStatus("Lost connection to the server", true); finish(); };
 }
-function finish() { if (es) { es.close(); es = null; } $("go").disabled = !current; }
+function finish() { if (es) { es.close(); es = null; } $("go").disabled = !current || !!noAudio[current]; }
 $("go").onclick = () => transcribe();
 const summaryMsg = (ev) => `Summarised in ${ev.seconds}s: “${ev.title || ev.name}” · ${ev.action_items} action item(s). ` +
   "Filed under Summarised — see the Manage tab.";
@@ -970,7 +1007,10 @@ function rowAction(a, it) {
     const v = prompt("New name (the file extension is kept):", stem);
     if (v && v.trim() && v.trim() !== stem)
       act(async () => { const r = await api("/api/library/rename", { name: it.name, new_name: v.trim() }); if (focus === it.name) focus = r.name; });
-  } else if (a === "delete") act(() => api("/api/library/delete", { names: [it.name] }));
+  } else if (a === "delete") {
+    if (confirm(`Move “${it.name}” to Trash? You can restore it from Trash until you empty it.`))
+      act(() => api("/api/library/delete", { names: [it.name] }));
+  }
   else if (a === "restore") act(() => api("/api/library/move", { names: [it.name], folder: "inbox" }));
 }
 
@@ -995,6 +1035,7 @@ $("bulkMove").onchange = () => {
 $("bulkDelete").onclick = () => {
   const names = [...picked], permanent = !found && folder === "trash";
   if (permanent && !confirm(`Permanently delete ${names.length} recording(s) with their transcripts and summaries? This can’t be undone.`)) return;
+  if (!permanent && !confirm(`Move ${names.length} recording(s) to Trash? You can restore them from Trash until you empty it.`)) return;
   act(() => api("/api/library/delete", { names, permanent }));
 };
 $("emptyTrash").onclick = () => {
@@ -1047,7 +1088,7 @@ async function renderDetail() {
   const it = lib.items.find((i) => i.name === focus);
   if (!it) { $("detail").innerHTML = '<div class="empty">Select a recording to see its details and summary.</div>'; return; }
   const meta = [it.modified.replace("T", " "), it.duration ? fmt(it.duration) : null, it.speakers != null ? `${it.speakers} speakers` : null,
-                `${(it.size / 1e6).toFixed(1)} MB`, it.transcripts.length ? `transcripts: ${it.transcripts.join(", ")}` : "no transcript"]
+                it.audio === false ? "audio removed" : `${(it.size / 1e6).toFixed(1)} MB`, it.transcripts.length ? `transcripts: ${it.transcripts.join(", ")}` : "no transcript"]
     .filter(Boolean).join(" · ");
   let body = it.queued ? "<p>Queued for the summariser (llm/inbox/).</p>"
     : it.summary ? "<p class='meta'>Loading summary…</p>"
@@ -1327,6 +1368,7 @@ async function loadSettings() {
   if (cfgPane === "cfgLabels") return loadLabelSettings();
   if (cfgPane === "cfgIndex") return loadIndexSettings();
   if (cfgPane === "cfgMcp") return loadMcpAudit();
+  if (cfgPane === "cfgStorage") return loadStorage();
   if (cfgPane !== "cfgSummariser") return;
   $("llmServer").textContent = `LLM server: ${cfg.llm.base_url}. The model in use writes every summary, manual and auto-summarise.`;
   const box = $("modelTable");
@@ -1509,6 +1551,103 @@ async function renderLabels(it, fresh = true) {
     } catch (e) { alert(e.message); }
   };
 }
+
+// ---------- storage (Settings) ----------
+const bytes = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`;
+let store = null, cleanPick = new Set();
+
+async function loadStorage() {
+  const days = $("cleanupDays").value;
+  try { store = await api(`/api/storage?days=${days}`); }
+  catch (e) { $("storageUsage").innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  const live = new Set(store.candidates.filter((c) => !c.keep).map((c) => c.name));
+  cleanPick = new Set([...cleanPick].filter((n) => live.has(n)));
+  renderUsage(); renderCleanup();
+}
+
+function renderUsage() {
+  const k = store.kinds, colors = { audio: "var(--s0)", transcripts: "var(--s1)", summaries: "var(--s4)", other: "var(--muted)" };
+  const order = ["audio", "transcripts", "summaries", "other"];
+  const reclaim = store.candidates.filter((c) => !c.keep).reduce((a, c) => a + c.bytes, 0);
+  const tile = (v, label, sub) => `<div><b>${v}</b><span>${esc(label)}${sub ? `<br>${esc(sub)}` : ""}</span></div>`;
+  $("storageUsage").innerHTML = `<div class="usage">
+      ${tile(bytes(store.total), "All meeting files")}
+      ${order.map((id) => tile(bytes(k[id].bytes), id === "other" ? "Other meeting files" : k[id].label,
+                               `${k[id].files} file${k[id].files === 1 ? "" : "s"}`)).join("")}
+      ${tile(bytes(reclaim), "Can be freed now", `old audio, ${store.candidates.filter((c) => !c.keep).length} meetings`)}
+      ${tile(bytes(store.disk.free), "Free on this disk", `of ${bytes(store.disk.total)}`)}
+    </div>
+    <div class="ubar" title="Share of meeting files">${order.map((id) =>
+      `<i style="width:${store.total ? (100 * k[id].bytes / store.total) : 0}%;background:${colors[id]}" title="${esc(k[id].label)}: ${bytes(k[id].bytes)}"></i>`).join("")}</div>
+    <p class="hint">${order.map((id) => `<span style="color:${colors[id]}">■</span> ${esc(id === "other" ? "other" : k[id].label.toLowerCase())}`).join(" · ")}.
+      Other = summariser hand-off, labels, speaker names and model comparisons.
+      ${store.freed.meetings ? `Audio already removed from ${store.freed.meetings} meeting(s), ${bytes(store.freed.bytes)} freed.` : ""}</p>`;
+}
+
+function renderCleanup() {
+  const rows = store.candidates;
+  if (!rows.length) {
+    $("cleanupWrap").innerHTML = `<div class="empty">No transcribed meeting has audio older than ${esc($("cleanupDays").selectedOptions[0].text)}.</div>`;
+    return renderCleanSel();
+  }
+  const pickable = rows.filter((r) => !r.keep);
+  $("cleanupWrap").innerHTML = `<table class="lib"><thead><tr>
+      <th><input type="checkbox" id="cleanAll" title="Select all (skips meetings marked keep)"></th><th>Meeting</th><th>Recorded</th>
+      <th>Workspace</th><th>Status</th><th style="text-align:right">Audio</th><th></th></tr></thead><tbody></tbody></table>`;
+  const body = $("cleanupWrap").querySelector("tbody");
+  for (const c of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><input type="checkbox" ${c.keep ? "disabled" : ""} ${cleanPick.has(c.name) ? "checked" : ""}></td>
+      <td class="nm">${esc(c.name)}${c.title ? `<div class="sub">${esc(c.title)}</div>` : ""}</td>
+      <td class="dt">${esc(c.recorded.replace("T", " "))}<div class="sub">${c.age_days} days ago</div></td>
+      <td>${esc(c.workspace_name || "—")}</td>
+      <td>${c.summary ? '<span class="tag ok">summarised</span>' : '<span class="tag">transcribed</span>'}
+          ${c.keep ? ' <span class="tag acc">keep</span>' : ""}</td>
+      <td class="num">${bytes(c.bytes)}</td>
+      <td class="acts">${c.keep ? '<button data-a="unkeep">Don’t keep</button>' : '<button data-a="remove" class="danger">Remove audio</button>'}</td>`;
+    const box = tr.querySelector("input");
+    box.onchange = () => { box.checked ? cleanPick.add(c.name) : cleanPick.delete(c.name); renderCleanSel(); };
+    tr.querySelector("[data-a]").onclick = (e) =>
+      e.target.dataset.a === "unkeep" ? storageAct(() => api("/api/storage/keep", { names: [c.name], keep: false }))
+                                      : removeAudio([c.name]);
+    body.appendChild(tr);
+  }
+  $("cleanAll").checked = pickable.length > 0 && pickable.every((r) => cleanPick.has(r.name));
+  $("cleanAll").disabled = !pickable.length;
+  $("cleanAll").onchange = (e) => { pickable.forEach((r) => (e.target.checked ? cleanPick.add(r.name) : cleanPick.delete(r.name))); renderCleanup(); };
+  renderCleanSel();
+}
+
+function renderCleanSel() {
+  const sel = store.candidates.filter((c) => cleanPick.has(c.name));
+  $("cleanupSel").textContent = sel.length ? `${sel.length} selected · ${bytes(sel.reduce((a, c) => a + c.bytes, 0))}` : "";
+  $("cleanupRemove").disabled = $("cleanupKeep").disabled = !sel.length;
+}
+
+async function storageAct(fn) {
+  try { await fn(); } catch (e) { alert(e.message); }
+  await loadStorage();
+}
+
+function removeAudio(names) {
+  const sel = store.candidates.filter((c) => names.includes(c.name)), total = sel.reduce((a, c) => a + c.bytes, 0);
+  const what = names.length === 1 ? `the audio of “${names[0]}”` : `the audio of ${names.length} meetings`;
+  if (!confirm(`Permanently delete ${what} (${bytes(total)})?\n\nTranscripts, summaries and labels are kept, but you can no ` +
+               "longer play the audio or transcribe it again. This can’t be undone.")) return;
+  storageAct(async () => {
+    const r = await api("/api/storage/remove-audio", { names, days: Number($("cleanupDays").value) });
+    names.forEach((n) => cleanPick.delete(n));
+    $("savedNote").textContent = `Freed ${bytes(r.freed)}`; $("savedNote").classList.add("on");
+    setTimeout(() => { $("savedNote").classList.remove("on"); $("savedNote").textContent = "Saved"; }, 2500);
+  });
+}
+
+$("cleanupRemove").onclick = () => removeAudio([...cleanPick]);
+$("cleanupKeep").onclick = () => storageAct(async () => {
+  await api("/api/storage/keep", { names: [...cleanPick], keep: true });
+  cleanPick.clear();
+});
+$("cleanupDays").onchange = () => { cleanPick.clear(); loadStorage(); };
 
 // ---------- labels (Settings) ----------
 let regWs = null;
