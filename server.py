@@ -9,6 +9,7 @@ import os
 import json
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -165,10 +166,23 @@ def release_models():
 
 
 def safe_path(name):
+    """The recording's audio file (playback, transcription); 404 if there is none or it was removed."""
     p = (RECORDINGS / name).resolve()
     if p.parent != RECORDINGS.resolve() or not p.is_file():
-        raise HTTPException(404, "recording not found")
+        try:
+            library.audio_path(name)
+        except LibraryError:
+            raise HTTPException(404, "recording not found")
+        raise HTTPException(404, "this meeting's audio was removed to free space; its transcript and summary remain")
     return p
+
+
+def meeting_name(name):
+    """A meeting's plain file name, also when its audio was removed (transcript, speakers, summary)."""
+    try:
+        return library.audio_path(name).name
+    except LibraryError:
+        raise HTTPException(404, "recording not found")
 
 
 def speech_chunks(samples):
@@ -443,7 +457,7 @@ async def _live(ws, model, lang, task, speakers, source, prefix, auto, end):
     prefix = re.sub(r"[^\w-]+", "_", prefix).strip("_")[:60] or f"rec-live-{source}"
     stem = f"{prefix}-{datetime.now().strftime('%Y-%m-%d-%H-%M-%S')}"
     name, n = f"{stem}.wav", 1
-    while (RECORDINGS / name).exists():
+    while library.name_taken(name):
         name, n = f"{stem}-{n}.wav", n + 1
     with wave.open(str(RECORDINGS / name), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(SR), w.writeframes(bytes(pcm))
@@ -584,6 +598,25 @@ def observe_scan():
     return observe.scan()
 
 
+@app.post("/api/observe/allow")
+def observe_allow(meeting: str = Body(), text: str = Body(), kind: str = Body(""), speaker: str | None = Body(None),
+                  reason: str = Body("")):
+    """"Not a leak": clear one restricted item. It is re-indexed as shareable, and MCP clients may get it."""
+    name = library.audio_path(meeting).name
+    screened = f"{speaker}: {text}" if kind == "transcript" else text  # what share_filter.screen was given
+    key = share_filter.allow(name, screened, reason)
+    observe.clear_hits(name, text)
+    if index.config()["enabled"]:
+        def refresh():
+            try:
+                index.remove(name)
+            except Exception:
+                pass
+            _sync()
+        indexer.submit(refresh)
+    return {"ok": True, "key": key}
+
+
 @app.get("/api/index/status")
 def index_status():
     return {**index.status(), "last_sync": _sync_state["last"], "syncing": _sync_state["queued"]}
@@ -645,7 +678,7 @@ def library_move(names: list[str] = Body(), folder: str = Body()):
 def speakers_get(name: str):
     """The meeting's voices (talk time, a few long lines) with the names given to them, and the workspace's
     people to pick from."""
-    name = safe_path(name).name
+    name = meeting_name(name)
     ws = labels.of(name)
     people = sorted(e["name"] for e in (labels.load(ws)["entities"] if ws else [])
                     if e.get("kind") == "person" and e.get("status") != "archived")
@@ -656,7 +689,7 @@ def speakers_get(name: str):
 @app.post("/api/speakers/{name}")
 def speakers_set(name: str, names: dict[str, str] = Body(), resummarise: bool = Body(False)):
     """Name the voices. With `resummarise`, the meeting goes back to "To summarise" (the queue picks it up)."""
-    name = safe_path(name).name
+    name = meeting_name(name)
     _not_busy([name])
     saved = library.set_speaker_names(name, names)
     if resummarise:
@@ -709,6 +742,33 @@ def library_delete(names: list[str] = Body(), permanent: bool = Body(False)):
 @app.post("/api/library/empty-trash")
 def library_empty_trash():
     return {"deleted": library.empty_trash()}
+
+
+# ---------- storage (Settings → Storage) ----------
+@app.get("/api/storage")
+def storage(days: int = library.CLEANUP_MIN_DAYS):
+    """Disk used by meetings, free disk space, and audio that may go: transcribed and `days`+ old (min 30).
+    Covers every workspace: they share one disk."""
+    du = shutil.disk_usage(ROOT)
+    days = max(days, library.CLEANUP_MIN_DAYS)
+    cands = [c for c in library.cleanup_candidates(days) if c["name"] not in busy]
+    names = {w["id"]: w["name"] for w in labels.workspaces()}
+    for c in cands:
+        c["workspace_name"] = names.get(c["workspace"], c["workspace"])
+    return {**library.storage(), "disk": {"total": du.total, "free": du.free}, "days": days, "candidates": cands}
+
+
+@app.post("/api/storage/remove-audio")
+def storage_remove_audio(names: list[str] = Body(), days: int = Body(library.CLEANUP_MIN_DAYS)):
+    """Delete the audio of the meetings you picked; transcripts, summaries and labels stay."""
+    _not_busy(names)
+    return {"freed": library.remove_audio(names, days), "removed": len(names)}
+
+
+@app.post("/api/storage/keep")
+def storage_keep(names: list[str] = Body(), keep: bool = Body(True)):
+    library.set_keep_audio(names, keep)
+    return {"ok": True}
 
 
 @app.get("/api/library/search")
@@ -910,7 +970,7 @@ async def upload(file: UploadFile):
     stem = re.sub(r"[^\w.-]+", "_", stem)[:80] or "audio"
     dest = RECORDINGS / f"{stem}{ext}"
     n = 1
-    while dest.exists():
+    while library.name_taken(dest.name):
         dest, n = RECORDINGS / f"{stem}-{n}{ext}", n + 1
     dest.write_bytes(await file.read())
     claim(dest.name)
@@ -943,7 +1003,7 @@ def audio(name: str):
 
 @app.get("/api/transcript/{name}")
 def transcript(name: str, model: str = "medium", task: str = "translate"):
-    name = safe_path(name).name
+    name = meeting_name(name)
     p = TRANSCRIPTS / f"{name}.{variant(model, task)}.json"
     if not p.is_file():
         raise HTTPException(404, "no transcript yet")

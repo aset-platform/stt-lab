@@ -13,6 +13,9 @@ database views the MCP server reads (index.py) leave it out or show "[removed]".
 llm/guard/<recording>.json by text, so re-indexing (new labels, a corrected spelling elsewhere) doesn't
 ask the model again. If the model can't be reached, screening raises and the meeting isn't indexed:
 nothing unscreened is ever shared.
+
+You have the last word: an item you mark "Not a leak" on the Observability page is kept in
+llm/guard-allowed.json and is never restricted again, whatever the patterns or the model say.
 """
 import hashlib
 import json
@@ -24,6 +27,7 @@ from mcp_server import guardrails
 
 PROMPT_FILE = library.ROOT / "prompts" / "share_filter.md"
 CACHE = library.ROOT / "llm" / "guard"
+ALLOWED = library.ROOT / "llm" / "guard-allowed.json"  # {recording: {key: {"text", "was", "at"}}}
 BATCH = 40
 REASONS = {"deal", "personal", "abuse", "sarcasm", "gossip", "compliance"}
 VERSION = "s1"  # part of the index fingerprint: a new version re-screens every meeting
@@ -36,6 +40,25 @@ def enabled():
 
 def _key(text):
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def allowed(name=None):
+    """Items you cleared ("Not a leak"): {recording: {key: {...}}}, or one recording's {key: {...}}."""
+    data = json.loads(ALLOWED.read_text()) if ALLOWED.is_file() else {}
+    return data if name is None else data.get(name, {})
+
+
+def allow(name, text, was=""):
+    """Clear one screened item of a meeting: it is shared from the next index of that meeting on."""
+    from datetime import datetime
+    data = allowed()
+    data.setdefault(name, {})[_key(text)] = {"text": text, "was": was,
+                                            "at": datetime.now().isoformat(timespec="seconds")}
+    ALLOWED.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ALLOWED.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    tmp.replace(ALLOWED)
+    return _key(text)
 
 
 def _ask(cfg, model, name, texts):
@@ -56,9 +79,10 @@ def _ask(cfg, model, name, texts):
 
 def screen(name, texts, log=print):
     """A reason (e.g. "deal", "pattern:money") or None for each text, in order. Raises if the model fails."""
+    ok = allowed(name)
     reasons = [("pattern:" + w[0]) if (w := guardrails.why(t)) else None for t in texts]
     if not enabled() or not texts:
-        return reasons
+        return [None if _key(t) in ok else r for r, t in zip(reasons, texts)]
     path = CACHE / f"{name}.json"
     cache = json.loads(path.read_text()) if path.is_file() else {}
     cfg = summarise.config()
@@ -75,4 +99,4 @@ def screen(name, texts, log=print):
             cache[_key(t)] = flagged.get(i, "")
         CACHE.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(cache, indent=0))  # after every batch: an interrupted run resumes
-    return [r or cache.get(_key(t)) or None for r, t in zip(reasons, texts)]
+    return [None if _key(t) in ok else (r or cache.get(_key(t)) or None) for r, t in zip(reasons, texts)]

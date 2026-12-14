@@ -138,6 +138,16 @@ def _item(i):
     return {k: i.get(k) for k in ("workspace", "meeting", "title", "held", "kind", "reason", "text", "at", "speaker", "owner")}
 
 
+def clear_hits(meeting, text):
+    """Drop a cleared item's hits from the last scan, so the page agrees with your decision at once."""
+    if not SCAN_FILE.is_file():
+        return
+    with _scan_lock:
+        result = json.loads(SCAN_FILE.read_text())
+        result["hits"] = [h for h in result.get("hits", []) if not (h.get("meeting") == meeting and h.get("text") == text)]
+        SCAN_FILE.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+
+
 def alerts(cs, items):
     """Alerts from the audit log, newest first. level: "leak" (a call shared an item that is restricted
     now), "unprotected" (before the guardrails: unfiltered text of a meeting with restricted items) or
