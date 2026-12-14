@@ -602,19 +602,43 @@ def observe_scan():
 def observe_allow(meeting: str = Body(), text: str = Body(), kind: str = Body(""), speaker: str | None = Body(None),
                   reason: str = Body("")):
     """"Not a leak": clear one restricted item. It is re-indexed as shareable, and MCP clients may get it."""
-    name = library.audio_path(meeting).name
-    screened = f"{speaker}: {text}" if kind == "transcript" else text  # what share_filter.screen was given
-    key = share_filter.allow(name, screened, reason)
-    observe.clear_hits(name, text)
+    return _allow_items([{"meeting": meeting, "text": text, "kind": kind, "speaker": speaker, "reason": reason}])
+
+
+@app.post("/api/observe/allow-many")
+def observe_allow_many(items: list[dict] = Body(embed=True)):
+    """"Not a leak" for many items at once: [{meeting, text, kind, speaker, reason}]. Each meeting is
+    re-indexed once."""
+    return _allow_items(items)
+
+
+def _allow_items(items):
+    if not items:
+        raise HTTPException(400, "nothing selected")
+    entries, pairs, names = [], [], []
+    for it in items:
+        name = library.audio_path(str(it.get("meeting") or "")).name  # every one is checked before anything is saved
+        text = str(it.get("text") or "")
+        if not text:
+            raise HTTPException(400, f"an item of {name} has no text")
+        # what share_filter.screen was given: transcript lines carry their speaker
+        screened = f"{it.get('speaker')}: {text}" if it.get("kind") == "transcript" else text
+        entries.append((name, screened, str(it.get("reason") or "")))
+        pairs.append((name, text))
+        if name not in names:
+            names.append(name)
+    keys = share_filter.allow_many(entries)
+    observe.clear_hits(pairs)
     if index.config()["enabled"]:
         def refresh():
-            try:
-                index.remove(name)
-            except Exception:
-                pass
+            for name in names:
+                try:
+                    index.remove(name)
+                except Exception:
+                    pass
             _sync()
         indexer.submit(refresh)
-    return {"ok": True, "key": key}
+    return {"ok": True, "cleared": len(keys), "meetings": len(names), "key": keys[0]}
 
 
 @app.get("/api/index/status")
